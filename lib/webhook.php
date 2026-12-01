@@ -28,3 +28,24 @@ function shopier_signature_valid(string $rawBody, string $signatureHeader, strin
         || hash_equals(base64_encode($mac), $sig)
         || hash_equals(rtrim(strtr(base64_encode($mac), '+/', '-_'), '='), rtrim($sig, '='));
 }
+
+/**
+ * Bildirimi değiştirmeden başka bir uygulamaya iletir (o uygulama aynı imza anahtarıyla doğrular).
+ * İletim başarısız olsa bile diğer uygulamanın sync_orders.php yedeği ödemeyi yakalar. HTTP kodunu döndürür (0 = bağlantı hatası).
+ */
+function forward_webhook(string $url, string $rawBody, string $signature): int
+{
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => $rawBody,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Shopier-Signature: ' . $signature],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 10,
+        CURLOPT_PROTOCOLS => CURLPROTO_HTTPS | CURLPROTO_HTTP,
+    ]);
+    curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    if ($code < 200 || $code >= 300) error_log("Webhook iletimi başarısız ($url): HTTP $code " . curl_error($ch));
+    return $code;
+}

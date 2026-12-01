@@ -31,4 +31,15 @@ if (!$order) {
     http_response_code(503);   // Shopier yeniden dener
     exit(json_encode(['error' => 'order lookup failed']));
 }
+
+// Aynı Shopier hesabını başka bir uygulama da kullanıyorsa (Shopier olay başına tek webhook adresine izin verir):
+// siparişteki ürünlerin hiçbiri bizim değilse bildirimi AYNI gövde ve imzayla WEBHOOK_FORWARD_URL'ye iletiriz.
+$ours = false;
+foreach ($order['lineItems'] ?? [] as $item) {
+    if (expected_amount((string) ($item['productId'] ?? '')) !== null) { $ours = true; break; }
+}
+if (!$ours && ($fwd = getenv('WEBHOOK_FORWARD_URL'))) {
+    $code = forward_webhook($fwd, $raw, (string) ($_SERVER['HTTP_SHOPIER_SIGNATURE'] ?? ''));
+    exit(json_encode(['ok' => true, 'forwarded' => $code]));
+}
 echo json_encode(['ok' => true, 'processed' => process_shopier_order($order)]);

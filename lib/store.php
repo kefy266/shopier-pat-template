@@ -7,6 +7,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/mailer.php';
 require_once __DIR__ . '/receipt.php';
+require_once __DIR__ . '/discounts.php';
 
 function db(): PDO
 {
@@ -52,6 +53,12 @@ function db(): PDO
     // Eski kurulumlar için: faturalarda Shopier sipariş no sütunu (iade takibi bunu kullanır)
     $cols = array_column($pdo->query('PRAGMA table_info(invoices)')->fetchAll(PDO::FETCH_ASSOC), 'name');
     if (!in_array('shopier_order_id', $cols, true)) $pdo->exec('ALTER TABLE invoices ADD COLUMN shopier_order_id TEXT');
+    // İndirimler: amount = ilk ödeme (indirimli), list_amount = aylık liste fiyatı (abonelik bununla devam eder)
+    $cols = array_column($pdo->query('PRAGMA table_info(orders)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+    foreach (['list_amount' => 'REAL', 'discount_code' => 'TEXT', 'discount_label' => 'TEXT'] as $c => $t) {
+        if (!in_array($c, $cols, true)) $pdo->exec("ALTER TABLE orders ADD COLUMN $c $t");
+    }
+    discounts_schema($pdo);
     return $pdo;
 }
 
@@ -107,6 +114,7 @@ function mark_product_paid(string $productId, string $shopierOrderId, ?float $pa
         $up = $pdo->prepare('UPDATE orders SET status = "paid", shopier_order_id = ?, paid_at = CURRENT_TIMESTAMP WHERE id = ? AND status != "paid"');
         $up->execute([$shopierOrderId, $order['id']]);
         if ($up->rowCount() === 0) return null;
+        coupon_consume($order['id']);
         on_order_paid(['shopier_order_id' => $shopierOrderId, 'paid_at' => gmdate('Y-m-d H:i:s')] + $order);
         return $order['id'];
     }
@@ -162,9 +170,13 @@ function money(float $v): string
 function on_order_paid(array $order): void
 {
     db()->prepare('INSERT INTO subscriptions (order_id, email, name, title, price, start_date) VALUES (?, ?, ?, ?, ?, date("now"))')
-        ->execute([$order['id'], $order['email'], $order['name'], $order['title'], $order['amount']]);
+        ->execute([$order['id'], $order['email'], $order['name'], $order['title'], $order['list_amount'] ?? $order['amount']]);
+    $rows = ['Sipariş' => $order['id'], 'Ürün' => $order['title'], 'Tutar' => money((float) $order['amount'])];
+    if (!empty($order['discount_label'])) {
+        $rows['İndirim'] = $order['discount_label'];
+        $rows['Sonraki aylar'] = money((float) $order['list_amount']);
+    }
     send_notice($order['email'], $order['name'] ?: 'Merhaba', 'Siparişiniz onaylandı — ' . $order['id'], 'Ödemeniz alındı',
         'Siparişiniz onaylandı. Aylık faturalarınız her ay aynı gün oluşturulur ve e-postayla bildirilir.',
-        ['Sipariş' => $order['id'], 'Ürün' => $order['title'], 'Tutar' => money((float) $order['amount'])], null,
-        pdf_attachment(fn() => order_receipt_pdf($order)));   // PDF fatura ekte
+        $rows, null, pdf_attachment(fn() => order_receipt_pdf($order)));   // PDF fatura ekte
 }

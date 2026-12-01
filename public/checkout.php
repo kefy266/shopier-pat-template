@@ -1,7 +1,8 @@
 <?php
 /**
  * Örnek ödeme başlatma: siparişi kaydeder ve site içi ödeme sayfasına (pay.php) yönlendirir.
- * Kullanım: POST /checkout.php  product=basic&email=...&name=...
+ * Kullanım: POST /checkout.php  product=basic&email=...&name=...[&coupon=KOD]
+ * İndirim (kampanya ya da kod) yalnızca ilk ödemeye uygulanır; abonelik liste fiyatıyla sürer (lib/discounts.php).
  * Tutar ve ürün bilgisi istemciden değil, sunucudaki fiyat listesinden gelir.
  */
 
@@ -27,9 +28,18 @@ if (!isset($PRODUCTS[$key]) || !$email) {
     exit('Geçersiz ürün veya e-posta');
 }
 
+$list = $PRODUCTS[$key]['amount'];
+$coupon = trim((string) ($_POST['coupon'] ?? ''));
+$first = first_payment($list, $email, $coupon, $reason);
+if ($coupon !== '' && $first['code'] === null && $reason !== null) {
+    http_response_code(422);
+    exit('İndirim kodu: ' . $reason);
+}
+
 $orderId = 'ORD-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(4)));
-db()->prepare('INSERT INTO orders (id, email, name, title, amount) VALUES (?, ?, ?, ?, ?)')
-    ->execute([$orderId, $email, $name, $PRODUCTS[$key]['title'], $PRODUCTS[$key]['amount']]);
+db()->prepare('INSERT INTO orders (id, email, name, title, amount, list_amount, discount_code, discount_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    ->execute([$orderId, $email, $name, $PRODUCTS[$key]['title'], $first['amount'], $list, $first['code'], $first['label']]);
+if ($first['code']) coupon_hold($first['code'], $orderId, $email);
 
 $_SESSION['pay_order'] = $orderId;   // ödeme sayfasını yalnızca bu oturum açabilir
 header('Location: /pay.php?order=' . urlencode($orderId));
